@@ -88,3 +88,15 @@ stages:
     outs:
       - reports/registry.json:
           cache: false
+
+  export:
+    cmd: python -m src.models.export
+    deps:
+      - metrics/evaluation.json
+      - reports/registry.json
+      - models/baseline
+      - models/champion
+      - data/processed
+      - src/models/export.py
+    outs:
+      - models/serving

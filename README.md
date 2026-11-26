@@ -5,128 +5,53 @@ The focus is pipeline reliability and reproducibility rather than peak accuracy.
 
 **Team:** 22l-6841, 22l-6761, 22i-0896
 
-## Phase 1: Data versioning, training pipeline, experiment tracking, model registry
+![ChurnOps cloud architecture](docs/architecture.png)
 
-| Requirement | Implementation |
-|---|---|
-| Dataset & versioning | Raw CSV tracked with `dvc add`; processed splits and model files are DVC pipeline outputs; all pushed to an S3 remote |
-| Pipeline implementation | Six-stage DVC pipeline (`dvc.yaml`): validate → preprocess → train_baseline → tune_champion → evaluate → register |
-| Experiment tracking | MLflow logs parameters, metrics, artifacts and tags for every run, including one nested run per Optuna trial |
-| Model registry | Both models registered in MLflow under `churnops-churn-classifier`, with version tags and `@champion` / `@challenger` aliases |
+## How it fits together
 
-This project is a standard (tabular) ML system, so the RAG and agentic-workflow pipeline options do not apply.
-For tabular data, the "tokenization" step corresponds to categorical encoding: each categorical column gets a fixed category set fitted on the training split.
+1. **Train:** a six-stage DVC pipeline trains a LightGBM baseline and a CatBoost champion (tuned with Optuna), logs everything to MLflow, registers both models, and exports the selected one as a serving bundle.
+2. **Version:** DVC pushes the data, models and serving bundle to S3. `dvc.lock` in git pins the exact hashes.
+3. **Ship:** on every push to `main`, GitHub Actions runs the tests, pulls the serving bundle from S3, builds the API image, smoke-tests it, pushes it to ECR, and deploys it to EC2 with automatic rollback.
+4. **Serve:** a FastAPI service returns churn probabilities over HTTP, with a browser test page and interactive docs.
 
-## Models
+## Repository layout
 
-- **Baseline:** LightGBM with near-default settings and balanced class weights.
-- **Champion:** CatBoost with native categorical handling, tuned with Optuna (TPE sampler, 30 trials, objective = validation PR-AUC).
-- **Decision threshold:** chosen on validation data to maximise churn-class F1 while keeping recall ≥ 0.70.
-- **Selection rule:** best validation F1 among models meeting the recall floor. The test set is used only for the final report.
+```
+├── .github/workflows/ci-cd.yml   # test → build → push to ECR → deploy to EC2
+├── docker/
+│   ├── api.Dockerfile            # inference image (multi-stage, non-root)
+│   ├── train.Dockerfile          # pipeline runner
+│   └── mlflow.Dockerfile         # tracking server + model registry
+├── docker-compose.yml            # api + mlflow, plus trainer (profile "train")
+├── docs/                         # architecture diagram, deployment guide
+├── dvc.yaml / params.yaml        # pipeline definition and configuration
+├── requirements.txt              # full (training + tests)
+├── requirements-serve.txt        # pinned, minimal (inference image)
+├── scripts/                      # bootstrap, EC2 setup/deploy, sample request
+├── src/
+│   ├── data/                     # schema, ingest, validate, preprocess
+│   ├── models/                   # train_baseline, tune_champion, evaluate, register, export
+│   ├── serving/                  # FastAPI app, schemas, model loader, test page
+│   ├── features.py               # feature prep shared by training and serving
+│   └── metrics.py, common.py
+└── tests/                        # data, metrics and API tests
+```
 
 ## Pipeline
-
-```mermaid
-flowchart LR
-    raw[(data/raw/telco_churn.csv<br/>DVC-tracked)] --> validate
-    validate --> preprocess --> processed[(data/processed)]
-    processed --> train_baseline[train_baseline<br/>LightGBM]
-    processed --> tune_champion[tune_champion<br/>CatBoost + Optuna]
-    train_baseline --> evaluate
-    tune_champion --> evaluate
-    evaluate --> register[register<br/>MLflow Model Registry]
-```
 
 | Stage | Script | Outputs |
 |---|---|---|
 | validate | `src/data/validate.py` | `reports/validation.json` (schema, categories, ranges, missing values, duplicates) |
 | preprocess | `src/data/preprocess.py` | `data/processed/{train,val,test}.parquet`, `feature_spec.json` |
 | train_baseline | `src/models/train_baseline.py` | `models/baseline/`, `metrics/baseline.json` |
-| tune_champion | `src/models/tune_champion.py` | `models/champion/` (incl. `optuna_trials.csv`), `metrics/champion.json` |
+| tune_champion | `src/models/tune_champion.py` | `models/champion/`, `metrics/champion.json` |
 | evaluate | `src/models/evaluate.py` | `metrics/test.json`, `reports/model_comparison.md` |
-| register | `src/models/register.py` | `reports/registry.json` |
+| register | `src/models/register.py` | MLflow registry versions with `@champion` / `@challenger` aliases |
+| export | `src/models/export.py` | `models/serving/` (model, feature spec, metadata with threshold and lineage) |
 
-All settings (split sizes, seeds, search space, recall floor) live in `params.yaml`. DVC reruns only the stages whose code, data or parameters changed.
+Decision thresholds are chosen on validation data to maximise churn-class F1 with recall of at least 0.70. The model with the best validation F1 that meets the recall floor is selected.
 
-## Repository layout
-
-```
-├── dvc.yaml              # pipeline definition
-├── params.yaml           # all configuration
-├── requirements.txt
-├── scripts/bootstrap.sh  # one-time DVC + S3 remote setup
-├── src/
-│   ├── common.py         # config, MLflow setup, run tags, hashing
-│   ├── features.py       # shared train/serve feature preparation
-│   ├── metrics.py        # metrics + threshold selection
-│   ├── data/             # schema, ingest, validate, preprocess
-│   └── models/           # train_baseline, tune_champion, evaluate, register
-└── tests/                # pytest unit tests
-```
-
-## Setup
-
-Requires Python 3.10+ and, for the S3 remote, AWS credentials (`aws configure`).
-
-```bash
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-### First-time data + DVC setup
-
-```bash
-aws s3 mb s3://<your-bucket>                  # once, if the bucket doesn't exist
-bash scripts/bootstrap.sh <your-bucket>       # git init, dvc init, download data, dvc add, set S3 remote
-```
-
-Or the same steps manually:
-
-```bash
-git init && dvc init
-python -m src.data.ingest
-dvc add data/raw/telco_churn.csv
-dvc remote add -d s3remote s3://<your-bucket>/dvcstore
-```
-
-### Run the pipeline
-
-```bash
-dvc repro            # runs all six stages
-dvc push             # uploads raw data, processed splits and models to S3
-dvc metrics show     # validation/test metrics
-git add . && git commit -m "Run pipeline" && git push
-```
-
-On a fresh clone, `dvc pull` restores the exact data and models for the committed `dvc.lock`.
-
-### Inspect experiments and the registry
-
-```bash
-mlflow ui --backend-store-uri sqlite:///mlflow.db
-```
-
-Open http://127.0.0.1:5000. The `churnops` experiment shows the baseline run and the CatBoost parent run with its 30 nested trials. **Models** shows `churnops-churn-classifier` with tagged versions and aliases.
-
-Each registered version is tagged with: framework, decision threshold, DVC data hash (`data_version`), git commit, and validation/test F1, recall and ROC-AUC.
-
-To load the current champion:
-
-```python
-import mlflow
-model = mlflow.catboost.load_model("models:/churnops-churn-classifier@champion")
-```
-
-Set `MLFLOW_TRACKING_URI` to point at a remote tracking server instead of the local SQLite store (planned for Phase 4 on EC2 with S3 artifacts).
-
-### Tests
-
-```bash
-pytest -q
-```
-
-## Phase 1 results
+## Results
 
 Telco Customer Churn (IBM), 7,043 customers, 26.5% churn; 70/15/15 stratified split.
 
@@ -135,10 +60,86 @@ Telco Customer Churn (IBM), 7,043 customers, 26.5% churn; 70/15/15 stratified sp
 | LightGBM baseline | test | 0.602 | 0.746 | 0.505 | 0.834 | 0.643 |
 | **CatBoost + Optuna (champion)** | test | **0.642** | **0.757** | **0.558** | **0.847** | **0.659** |
 
+## Running locally
+
+Requires Python 3.12. First-time setup (DVC, S3 remote, data) is covered by `scripts/bootstrap.sh`; see Phase 1 below.
+
+```bash
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+dvc pull            # fetch data and models from S3
+dvc repro           # rerun any stage whose inputs changed
+pytest -q
+uvicorn src.serving.app:app --reload     # API at http://localhost:8000
+```
+
+### With Docker Compose
+
+```bash
+docker compose up -d --build                      # API on :8000, MLflow UI on :5000
+docker compose --profile train run --rm trainer   # run the pipeline, logging to the MLflow container
+docker compose --profile train run --rm trainer dvc repro -f   # force a full retrain
+docker compose down
+```
+
+The trainer mounts the project folder and your `~/.aws` credentials, so it reads and writes the same DVC workspace and can `dvc push` to S3.
+
+## Using the API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /` | Browser test page |
+| `GET /docs` | Interactive API documentation |
+| `POST /predict` | Score one customer |
+| `POST /predict/batch` | Score up to 1,000 customers |
+| `GET /health` | Liveness check (used by Docker and the deploy script) |
+| `GET /model` | Model version, threshold, data hash, git commit and test metrics |
+
+```bash
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d @scripts/sample_customer.json
+```
+
+```json
+{"churn_probability": 0.91, "will_churn": true, "risk_level": "high", "threshold": 0.55, "model_version": "churnops-churn-classifier/v4"}
+```
+
+Inputs are validated against the dataset's schema: unknown categories, out-of-range numbers, and missing or extra fields return HTTP 422. `TotalCharges` may be `null` for customers in their first month.
+
+## CI/CD
+
+`.github/workflows/ci-cd.yml` runs on every push and pull request:
+
+| Job | Runs on | What it does |
+|---|---|---|
+| Test | every push and PR | `pytest`, including API tests against a small model trained on the fly |
+| Build, smoke-test and push | pushes to `main` | `dvc pull export` from S3, build the image, start it and call `/health` and `/predict`, push to ECR tagged with the git SHA and `latest` |
+| Deploy | pushes to `main`, when `EC2_HOST` is set | SSH to EC2, pull the new image, swap containers, roll back to the previous image if the health check fails |
+
+AWS and GitHub setup is in [docs/deployment.md](docs/deployment.md).
+
+## Phase 1: first-time data and DVC setup
+
+```bash
+aws configure
+bash scripts/bootstrap.sh <your-bucket-name>
+dvc repro
+dvc push
+```
+
+`bootstrap.sh` runs `git init` and `dvc init` if needed, downloads the dataset, tracks it with `dvc add`, and sets the S3 remote.
+
+To inspect experiments and the registry from a local (non-Docker) run:
+
+```bash
+mlflow ui --backend-store-uri sqlite:///mlflow.db
+```
+
 ## Roadmap
 
 1. ✅ Data cleaning, validation, baseline and champion models
 2. ✅ MLflow experiment tracking, model registry, DVC data versioning
-3. FastAPI service and Docker images
-4. AWS deployment (ECR, EC2) and GitHub Actions CI/CD
+3. ✅ FastAPI service and Docker images
+4. ✅ AWS deployment (ECR, EC2) and GitHub Actions CI/CD
 5. Drift monitoring, retraining trigger and final report

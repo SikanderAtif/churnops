@@ -1,0 +1,55 @@
+# ChurnOps local stack.
+#   docker compose up -d --build                        -> API (:8000) + MLflow server (:5000)
+#   docker compose --profile train run --rm trainer     -> run the DVC pipeline, logging to the MLflow server
+name: churnops
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: churnops-api:local
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: docker/mlflow.Dockerfile
+    image: churnops-mlflow:local
+    command: >
+      mlflow server
+      --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+      --allowed-hosts mlflow:5000,localhost:5000,127.0.0.1:5000
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  trainer:
+    build:
+      context: .
+      dockerfile: docker/train.Dockerfile
+    image: churnops-trainer:local
+    profiles: ["train"]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - .:/app                    # pipeline reads and writes the project on the host
+      - ${HOME}/.aws:/root/.aws:ro  # AWS credentials for dvc pull/push to S3
+    command: ["dvc", "repro"]
+
+volumes:
+  mlflow-data:

@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChurnOps: churn risk check</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #E9EEF2; --surface: #F8FAFB; --ink: #1B2633; --muted: #5A6B7B; --line: #C9D3DC;
+    --good: #0E7C86; --warn: #B86E00; --bad: #B3261E; --bar-off: #D4DCE3; --focus: #2F6FDE;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10161D; --surface: #18212B; --ink: #E4EAF0; --muted: #93A3B3; --line: #2C3946;
+      --good: #3CB8C2; --warn: #E3A23B; --bad: #EF6B61; --bar-off: #2C3946; --focus: #7AA7FF;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 "IBM Plex Sans", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .page { max-width: 1080px; margin: 0 auto; padding: 32px 20px 56px; }
+  header { margin-bottom: 28px; max-width: 64ch; }
+  h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 6px; }
+  header p { margin: 0; color: var(--muted); }
+  header a { color: inherit; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 28px; align-items: start; }
+  form { display: grid; gap: 22px; }
+  fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px 18px; margin: 0; background: var(--surface); }
+  legend { font-weight: 600; padding: 0 6px; margin-left: -6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px 16px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  select, input {
+    font: inherit; font-size: 15px; color: var(--ink); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; width: 100%;
+  }
+  select:disabled { opacity: .55; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  button {
+    font: inherit; font-weight: 600; color: #fff; background: var(--ink); border: 0;
+    border-radius: 8px; padding: 11px 20px; cursor: pointer; justify-self: start;
+  }
+  @media (prefers-color-scheme: dark) { button { color: var(--bg); } }
+  button:disabled { opacity: .6; cursor: wait; }
+  aside {
+    position: sticky; top: 20px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 14px; padding: 22px;
+  }
+  .meter { display: flex; align-items: flex-end; gap: 7px; height: 92px; margin-bottom: 18px; }
+  .meter span {
+    flex: 1; border-radius: 4px; background: var(--bar-off);
+    transition: background-color .35s ease;
+  }
+  .meter span:nth-child(1) { height: 20%; } .meter span:nth-child(2) { height: 40%; }
+  .meter span:nth-child(3) { height: 60%; } .meter span:nth-child(4) { height: 80%; }
+  .meter span:nth-child(5) { height: 100%; }
+  .meter[data-level="low"] span.on { background: var(--good); }
+  .meter[data-level="medium"] span.on { background: var(--warn); }
+  .meter[data-level="high"] span.on { background: var(--bad); }
+  .prob { font-size: 44px; font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
+  .verdict { margin: 8px 0 0; font-weight: 500; }
+  .note { margin: 14px 0 0; color: var(--muted); font-size: 13px; }
+  .error { color: var(--bad); }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static; order: -1; }
+  }
+  @media (prefers-reduced-motion: reduce) { .meter span { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>How likely is this customer to leave?</h1>
+    <p>Fill in a customer’s account and services, then check their churn risk.
+       Developers can use the <a href="/docs">API documentation</a> instead.</p>
+  </header>
+
+  <div class="layout">
+    <form id="form" novalidate>
+      <fieldset><legend>Customer</legend><div class="grid" id="customer"></div></fieldset>
+      <fieldset><legend>Account and billing</legend><div class="grid" id="account"></div></fieldset>
+      <fieldset><legend>Services</legend><div class="grid" id="services"></div></fieldset>
+      <button type="submit" id="submit">Check churn risk</button>
+    </form>
+
+    <aside aria-live="polite">
+      <div class="meter" id="meter" data-level="none" role="img" aria-label="Retention signal">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="prob" id="prob">–</div>
+      <p class="verdict" id="verdict">Run a check to see the result.</p>
+      <p class="note" id="note">Fewer bars means a weaker hold on the customer.</p>
+    </aside>
+  </div>
+</div>
+
+<script>
+const YN = ["No", "Yes"];
+const ADDON = ["No", "Yes", "No internet service"];
+const FIELDS = {
+  customer: [
+    ["gender", "Gender", ["Female", "Male"], "Female"],
+    ["SeniorCitizen", "Senior citizen", YN, "No"],
+    ["Partner", "Has a partner", YN, "No"],
+    ["Dependents", "Has dependents", YN, "No"],
+  ],
+  account: [
+    ["tenure", "Months as a customer", "int", 3],
+    ["Contract", "Contract", ["Month-to-month", "One year", "Two year"], "Month-to-month"],
+    ["PaymentMethod", "Payment method",
+      ["Electronic check", "Mailed check", "Bank transfer (automatic)", "Credit card (automatic)"], "Electronic check"],
+    ["PaperlessBilling", "Paperless billing", YN, "Yes"],
+    ["MonthlyCharges", "Monthly charges ($)", "num", 95.5],
+    ["TotalCharges", "Total charges to date ($)", "num", 280.3],
+  ],
+  services: [
+    ["PhoneService", "Phone service", YN, "Yes"],
+    ["MultipleLines", "Multiple lines", ["No", "Yes", "No phone service"], "No"],
+    ["InternetService", "Internet service", ["Fiber optic", "DSL", "No"], "Fiber optic"],
+    ["OnlineSecurity", "Online security", ADDON, "No"],
+    ["OnlineBackup", "Online backup", ADDON, "No"],
+    ["DeviceProtection", "Device protection", ADDON, "No"],
+    ["TechSupport", "Tech support", ADDON, "No"],
+    ["StreamingTV", "Streaming TV", ADDON, "Yes"],
+    ["StreamingMovies", "Streaming movies", ADDON, "Yes"],
+  ],
+};
+const ADDONS = ["OnlineSecurity", "OnlineBackup", "DeviceProtection", "TechSupport", "StreamingTV", "StreamingMovies"];
+
+for (const [group, fields] of Object.entries(FIELDS)) {
+  const box = document.getElementById(group);
+  for (const [name, text, kind, value] of fields) {
+    const label = document.createElement("label");
+    label.textContent = text;
+    let el;
+    if (Array.isArray(kind)) {
+      el = document.createElement("select");
+      for (const opt of kind) el.add(new Option(opt, opt, false, opt === value));
+    } else {
+      el = document.createElement("input");
+      el.type = "number"; el.min = "0"; el.step = kind === "int" ? "1" : "0.01"; el.value = value;
+    }
+    el.name = name; el.id = name;
+    label.appendChild(el);
+    box.appendChild(label);
+  }
+}
+
+// Keep dependent answers consistent with the dataset's rules.
+function sync() {
+  const f = document.getElementById("form");
+  const noPhone = f.PhoneService.value === "No";
+  f.MultipleLines.value = noPhone ? "No phone service"
+    : (f.MultipleLines.value === "No phone service" ? "No" : f.MultipleLines.value);
+  f.MultipleLines.disabled = noPhone;
+  const noNet = f.InternetService.value === "No";
+  for (const n of ADDONS) {
+    f[n].value = noNet ? "No internet service" : (f[n].value === "No internet service" ? "No" : f[n].value);
+    f[n].disabled = noNet;
+  }
+}
+document.getElementById("PhoneService").addEventListener("change", sync);
+document.getElementById("InternetService").addEventListener("change", sync);
+
+function payload(f) {
+  const out = {};
+  for (const fields of Object.values(FIELDS)) {
+    for (const [name, , kind] of fields) {
+      const raw = f[name].value;
+      if (name === "SeniorCitizen") out[name] = raw === "Yes" ? 1 : 0;
+      else if (kind === "int") out[name] = parseInt(raw, 10);
+      else if (kind === "num") out[name] = raw === "" ? null : parseFloat(raw);
+      else out[name] = raw;
+    }
+  }
+  return out;
+}
+
+function show(result) {
+  const p = result.churn_probability;
+  const bars = Math.max(1, Math.round((1 - p) * 5));
+  const meter = document.getElementById("meter");
+  meter.dataset.level = result.risk_level;
+  meter.setAttribute("aria-label", `Retention signal: ${bars} of 5 bars`);
+  meter.querySelectorAll("span").forEach((s, i) => s.classList.toggle("on", i < bars));
+  document.getElementById("prob").textContent = `${Math.round(p * 100)}%`;
+  const t = Math.round(result.threshold * 100);
+  const verdict = {
+    high: `High risk. Above the ${t}% threshold, so this customer is flagged to churn.`,
+    medium: `Medium risk. Below the ${t}% threshold, but worth watching.`,
+    low: `Low risk. This customer is likely to stay.`,
+  }[result.risk_level];
+  const v = document.getElementById("verdict");
+  v.textContent = verdict; v.classList.remove("error");
+  document.getElementById("note").textContent = `Scored by ${result.model_version}.`;
+  // On narrow screens the result sits above the form, so bring it into view.
+  if (window.matchMedia("(max-width: 820px)").matches) {
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document.querySelector("aside").scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+  }
+}
+
+document.getElementById("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("submit");
+  btn.disabled = true; btn.textContent = "Checking…";
+  try {
+    const res = await fetch("/predict", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload(e.target)),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      const first = Array.isArray(body.detail) ? body.detail[0] : null;
+      throw new Error(first ? `${first.loc.at(-1)}: ${first.msg}` : `Request failed (${res.status})`);
+    }
+    show(body);
+  } catch (err) {
+    const v = document.getElementById("verdict");
+    v.textContent = `Couldn’t score this customer. ${err.message}`;
+    v.classList.add("error");
+  } finally {
+    btn.disabled = false; btn.textContent = "Check churn risk";
+  }
+});
+</script>
+</body>
+</html>

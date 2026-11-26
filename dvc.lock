@@ -231,3 +231,39 @@ stages:
       hash: md5
       md5: d20d362f517d01d8c83c82c0d72fec59
       size: 973
+  export:
+    cmd: python -m src.models.export
+    deps:
+    - path: data/processed
+      hash: md5
+      md5: 1712581f335ebcace20138cd92d57270.dir
+      size: 252997
+      nfiles: 5
+    - path: metrics/evaluation.json
+      hash: md5
+      md5: 5cc9fad92dd00ccb932471e05431c4a4
+      size: 1828
+    - path: models/baseline
+      hash: md5
+      md5: 5defd72f7282389fbb987085e36127a5.dir
+      size: 1009051
+      nfiles: 3
+    - path: models/champion
+      hash: md5
+      md5: 37e31d5fc0fb590593df699cd694e1f7.dir
+      size: 52014
+      nfiles: 4
+    - path: reports/registry.json
+      hash: md5
+      md5: d20d362f517d01d8c83c82c0d72fec59
+      size: 973
+    - path: src/models/export.py
+      hash: md5
+      md5: c63325ade842926329d52804fec4cddc
+      size: 2099
+    outs:
+    - path: models/serving
+      hash: md5
+      md5: 09b7d433b71dfa7e458c139d66521df2.dir
+      size: 43931
+      nfiles: 3
