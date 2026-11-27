@@ -1,0 +1,8 @@
+# Whitelist: send only what the images need to the Docker build context.
+*
+!requirements.txt
+!requirements-serve.txt
+!src/
+!models/serving/
+**/__pycache__
+**/*.pyc
