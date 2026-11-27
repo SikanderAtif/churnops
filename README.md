@@ -5,6 +5,8 @@ The focus is pipeline reliability and reproducibility rather than peak accuracy.
 
 **Team:** 22l-6841, 22l-6632, 22i-0896
 
+**Live service:** [http://52.62.41.43](http://52.62.41.43) (test page) and [http://52.62.41.43/docs](http://52.62.41.43/docs) (interactive API docs)
+
 ![ChurnOps cloud architecture](docs/architecture.png)
 
 ## How it fits together
@@ -95,8 +97,10 @@ The trainer mounts the project folder and your `~/.aws` credentials, so it reads
 | `GET /health` | Liveness check (used by Docker and the deploy script) |
 | `GET /model` | Model version, threshold, data hash, git commit and test metrics |
 
+Try it against the live service (or replace the address with `localhost:8000` for a local run):
+
 ```bash
-curl -X POST http://localhost:8000/predict \
+curl -X POST http://52.62.41.43/predict \
   -H "Content-Type: application/json" \
   -d @scripts/sample_customer.json
 ```
