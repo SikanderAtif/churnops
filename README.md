@@ -3,7 +3,7 @@
 A containerised MLOps pipeline for telecom customer churn prediction on AWS.
 The focus is pipeline reliability and reproducibility rather than peak accuracy.
 
-**Team:** 22l-6841, 22l-6761, 22i-0896
+**Team:** 22l-6841, 22l-6632, 22i-0896
 
 ![ChurnOps cloud architecture](docs/architecture.png)
 
